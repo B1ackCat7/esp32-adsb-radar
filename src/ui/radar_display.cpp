@@ -13,6 +13,7 @@
 #include "services/station_status.h"
 #include "ui/display_theme.h"
 #include "ui/map_overlay.h"
+#include "ui/radar_geometry.h"
 #include "ui/radar_range.h"
 #include "ui/radar_theme.h"
 #include "ui/runway_overlay.h"
@@ -188,19 +189,15 @@ void initPalette() {
   radar::kColorRunwayLabel = theme::muted;
 }
 
-constexpr float kKmPerDeg = 111.0f;
 constexpr float kDegToRad = 3.14159265f / 180.0f;
 
 void offsetKmFromCenter(float lat, float lon, float* dx_km, float* dy_km,
                         float* dist_km) {
-  // Longitude degrees shrink toward the poles; scale by cos(latitude) so
-  // east-west distance isn't overstated away from the equator.
-  const float center_lat_rad =
-      static_cast<float>(services::location::lat()) * kDegToRad;
-  *dx_km = static_cast<float>(lon - services::location::lon()) * kKmPerDeg *
-           cosf(center_lat_rad);
-  *dy_km = static_cast<float>(lat - services::location::lat()) * kKmPerDeg;
-  *dist_km = sqrtf((*dx_km) * (*dx_km) + (*dy_km) * (*dy_km));
+  const geometry::Projection center(services::location::lat(), services::location::lon());
+  const auto offset = center.project(lat, lon);
+  *dx_km = offset.east;
+  *dy_km = offset.north;
+  *dist_km = offset.distance();
 }
 
 float innerRingMaxKm() {

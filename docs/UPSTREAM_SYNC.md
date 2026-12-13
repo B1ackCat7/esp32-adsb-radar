@@ -24,3 +24,15 @@ GitHub should show zero commits behind this reviewed upstream commit after
 publication. Commits ahead are expected: they implement this fork's local
 station features and compatibility decisions. This does not imply that every
 upstream feature is enabled.
+
+## v1.0.1 review
+
+Upstream v1.1.5 and main still pointed to the integrated commit on December 13, 2026.
+Open proposals [#92](https://github.com/MatixYo/ESP32-Plane-Radar/pull/92),
+[#93](https://github.com/MatixYo/ESP32-Plane-Radar/pull/93) and
+[#104](https://github.com/MatixYo/ESP32-Plane-Radar/pull/104) highlighted
+clipping, shared projection and repeated runway work. This fork handles
+those concerns locally, using the nearest longitude across the date line,
+clipping both endpoints together and caching airport visibility by center
+and range. No upstream pull request was merged. Wi-Fi power and multi-network
+profiles remain separate hardware and settings decisions.

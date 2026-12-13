@@ -5,7 +5,7 @@
 #include <driver/gpio.h>
 
 namespace config {
-constexpr char kFirmwareVersion[] = "1.0.0";
+constexpr char kFirmwareVersion[] = "1.0.1";
 
 // --- Wi-Fi portal ---
 constexpr char kPortalApName[] = "PlaneRadar-Setup";
