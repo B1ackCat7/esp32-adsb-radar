@@ -3,6 +3,7 @@
 #include <WiFi.h>
 
 #include "config.h"
+#include "services/diagnostics.h"
 #include "hardware/display.h"
 #include "services/adsb_client.h"
 #include "services/poll_schedule.h"
@@ -18,7 +19,7 @@
 #include "ui/status_screens.h"
 namespace {
 bool statsPage = false, redraw = true;
-unsigned long lastReconnect = 0, wifiDownAt = 0;
+services::ReconnectSchedule reconnect;
 services::PollSchedule polls;
 services::DisplayCycle stationCycle;
 uint32_t lastDrawUs = 0, maxDrawUs = 0, lastNetworkMs = 0, frameCount = 0;
@@ -34,6 +35,7 @@ void draw() {
     ui::radarDisplayDraw();
   redraw = false;
   lastDrawUs = micros() - began;
+  services::diagnostics.drawUs = lastDrawUs;
   if (lastDrawUs > maxDrawUs) maxDrawUs = lastDrawUs;
   ++frameCount;
 }
@@ -195,8 +197,13 @@ void loop() {
           statsPage ? "station" : "radar");
     }
   }
-  if (WiFi.status() == WL_CONNECTED) {
-    wifiDownAt = 0;
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  if (reconnect.poll(connected, millis(), config::kWifiDownGraceMs,
+                     config::kWifiReconnectIntervalMs)) {
+    ++services::diagnostics.reconnects;
+    wifiReconnect();
+  }
+  if (connected) {
     const auto& feed = services::station::status().feed;
     const bool metricsAllowed = feed.valid && feed.reachable &&
                                 uint32_t(millis() - feed.advancedAt) <
@@ -215,19 +222,11 @@ void loop() {
                                         services::PollSchedule::Temperature);
       }
       lastNetworkMs = millis() - began;
+      services::diagnostics.networkMs = lastNetworkMs;
       polls.complete(millis());
-    }
-  } else {
-    if (!wifiDownAt) wifiDownAt = millis();
-    if (uint32_t(millis() - wifiDownAt) >= config::kWifiDownGraceMs &&
-        uint32_t(millis() - lastReconnect) >=
-            config::kWifiReconnectIntervalMs) {
-      lastReconnect = millis();
-      wifiReconnect();
-      redraw = true;
+      refreshHealth();
     }
   }
-  refreshHealth();
   if (redraw) draw();
   delay(10);
 }

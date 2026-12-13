@@ -9,7 +9,7 @@ resolutions. Future changes still need review.
 
 | Upstream change | Local receiver decision |
 | --- | --- |
-| Filtered streaming JSON | Already present in the local receiver client; keep its filters, 200,000-byte wire limit, 1.5-second idle timeout and six-second body deadline. |
+| Filtered streaming JSON | Already present in the local receiver client; keep its filters, 200,000-byte wire limit, three-second idle timeout and six-second body deadline. |
 | HTTP/1.1 chunk decoding | Adopt the upstream `BodyFramer` and use it for all three station endpoints. Support chunked, content-length and close-delimited JSON. Drain/check known framing before publishing data, including a complete JSON followed by a damaged chunk terminator. Reject unsupported transfer/content encodings. |
 | Refresh settings after save | Already covered by our redirect to a freshly rendered form with current saved values and revision checks. Preserve the custom settings routes. |
 | Background HTTPS worker / five-second fetching | Keep the local ten-second phased scheduler and cooperative body reader. A second task would need synchronization across settings, aircraft retention and Station metrics. The local reader serves the portal/buttons while waiting for response bytes. Connect/header operations can still block for their bounded timeouts. |

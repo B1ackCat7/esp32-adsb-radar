@@ -229,8 +229,8 @@ void startStaConnect(const String& ssid, const String& pass) {
 }
 
 bool waitForLinkWithUi(const char* ssid_for_ui, unsigned long attempt_ms) {
-  const unsigned long deadline = millis() + attempt_ms;
-  while (millis() < deadline) {
+  const unsigned long started = millis();
+  while (uint32_t(millis() - started) < attempt_ms) {
     if (wifiLinkUp()) {
       return true;
     }
@@ -392,7 +392,8 @@ void wifiResetCredentialsAndReboot() {
 bool wifiReconnect() {
   initBootButton();
   Serial.println("WiFi reconnecting...");
-  return connectSavedNetwork(true);
+  // The STA profile is already loaded. Never run the boot retry loop here.
+  return esp_wifi_connect() == ESP_OK;
 }
 
 void wifiLoop() {

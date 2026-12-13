@@ -52,4 +52,17 @@ int main() {
   assert(a[0].observedAt == 2300 && a[0].positionAge == 1);
   assert(b.merge(a, 0, 31299) == 1);
   assert(b.merge(a, 0, 31300) == 0);
+
+  a[0] = {"abc", 200, 0};
+  a[1] = {"def", 250, 0};
+  b.merge(a, 2, 250);
+  b.beginUpdate();
+  b.exclude("abc");
+  assert(b.data()[0].hex[0] == 'a');
+  b.beginUpdate(); // failed response discarded
+  assert(b.merge(a, 0, 300) == 2);
+  b.beginUpdate();
+  b.exclude("def");
+  assert(b.expire(30200) == 1);
+  assert(b.merge(a, 0, 30200) == 0);
 }

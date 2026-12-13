@@ -6,6 +6,8 @@
 #include <esp_system.h>
 
 #include "config.h"
+#include "services/diagnostics.h"
+#include <esp_timer.h>
 #include "services/adsb_client.h"
 #include "services/radar_location.h"
 #include "services/settings_validation.h"
@@ -50,7 +52,10 @@ void page(int code = 200, const char* message = "", bool submitted = false) {
   v.error = code >= 400;
   const auto html = ui::settingsPage::render(v);
   headers();
-  server().send(code, "text/html; charset=utf-8", html.c_str());
+  // WebServer's C-string overload copies the full HTML into an Arduino String.
+  server().setContentLength(html.size());
+  server().send(code, "text/html; charset=utf-8", "");
+  server().sendContent(html.data(), html.size());
 }
 void showSettings() {
   if (server().hasArg("saved"))
@@ -130,6 +135,18 @@ void status() {
   else doc["temperature"] = nullptr;
   doc["aircraft_url"] = station::host().isEmpty() ? String("") : station::dataUrl("/data/aircraft.json");
   doc["map_coverage"] = ui::map::coverage();
+  doc["uptime_s"] = esp_timer_get_time() / 1000000;
+  doc["heap"] = ESP.getFreeHeap();
+  doc["min_heap"] = ESP.getMinFreeHeap();
+  doc["largest_block"] = ESP.getMaxAllocHeap();
+  if (WiFi.status() == WL_CONNECTED) doc["rssi"] = WiFi.RSSI();
+  doc["draw_us"] = diagnostics.drawUs;
+  doc["network_ms"] = diagnostics.networkMs;
+  doc["wifi_retries"] = diagnostics.reconnects;
+  doc["aircraft_ok"] = diagnostics.aircraftOk;
+  doc["aircraft_errors"] = diagnostics.aircraftErrors;
+  doc["aircraft_result"] = diagnostics.result;
+  doc["aircraft_bytes"] = diagnostics.bytes;
   String json;
   serializeJson(doc, json);
   headers();

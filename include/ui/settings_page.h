@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include "services/settings_validation.h"
 
 namespace ui::settingsPage {
@@ -25,6 +26,12 @@ inline const char* pageTemplate() {
 <dl><dt>Radar address</dt><dd><a href="http://{{ip}}/">{{ip}}</a></dd><dt>Settings name</dt><dd><a href="http://plane-radar.local/">plane-radar.local</a></dd><dt>Firmware</dt><dd>{{firmware}}</dd><dt>Last feed advance</dt><dd id="feed-age">—</dd><dt>Aircraft tracked</dt><dd id="tracked">—</dd><dt>Message rate</dt><dd id="rate">—</dd><dt>Pi temperature</dt><dd id="temperature">—</dd></dl>
 <button type="button" class="secondary" id="refresh-status">Refresh status</button>
 <p><small>Status uses the radar’s saved connection and normal ten-second polling. A healthy empty feed is online with zero aircraft. Missing optional metrics do not mean the aircraft feed is offline.</small></p>
+<details><summary>Device diagnostics</summary>
+<dl><dt>Uptime</dt><dd id="uptime">—</dd><dt>Wi-Fi signal / retries</dt><dd id="signal">—</dd>
+<dt>Heap, free / minimum</dt><dd id="memory">—</dd><dt>Largest free block</dt><dd id="block">—</dd>
+<dt>Draw / last request</dt><dd id="timings">—</dd><dt>Aircraft polls, valid / failed</dt><dd id="polls">—</dd>
+<dt>Last aircraft poll</dt><dd id="result">—</dd></dl>
+<small>Counts since boot. A valid response can have an unchanged timestamp.</small></details>
 </section>
 <form action="/paramsave" method="post">
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="revision" value="{{revision}}">
@@ -50,13 +57,21 @@ inline const char* pageTemplate() {
 <section><h2>Connection help</h2><p>If the feed is offline, check the address and ports, Wi-Fi, and any guest-network isolation. Open the saved aircraft endpoint below to check whether the station exposes JSON.</p><p id="endpoint"></p><p><small>If .local does not resolve on your phone or computer, open the radar’s IP address instead. Holding BOOT for three seconds resets Wi-Fi, center and units; it keeps the saved station connection.</small></p></section>
 <footer>Settings are intended for your trusted home network. No account or cloud aircraft service is required.</footer>
 <script>
-(()=>{let busy=false;const byId=id=>document.getElementById(id);async function refresh(){if(busy)return;busy=true;try{const response=await fetch('/api/radar/status',{cache:'no-store'});if(!response.ok)throw Error();const s=await response.json();const label=byId('feed-status');label.textContent=s.state;label.className='status '+(s.state==='OFFLINE'?'offline':s.state==='DELAYED'?'delayed':'');byId('feed-age').textContent=s.feed_age_s===null?'No valid feed yet':s.feed_age_s+' seconds ago';byId('map-coverage').textContent=s.map_coverage||'Map status unavailable';byId('tracked').textContent=s.tracked===null?'—':s.tracked;byId('rate').textContent=s.rate===null?'—':s.rate.toFixed(1)+' messages/s';byId('temperature').textContent=s.temperature===null?'—':s.temperature.toFixed(1)+' °C';const endpoint=byId('endpoint');endpoint.replaceChildren();if(s.aircraft_url){const link=document.createElement('a');link.href=s.aircraft_url;link.textContent=s.aircraft_url;link.target='_blank';link.rel='noopener';endpoint.append(link);}else endpoint.textContent='Enter your station address and save to begin.';}catch(e){byId('feed-status').textContent='Radar status unavailable — check your Wi-Fi connection.';byId('feed-status').className='status offline';for(const id of ['feed-age','tracked','rate','temperature','map-coverage'])byId(id).textContent='—';}finally{busy=false;}}byId('refresh-status').addEventListener('click',refresh);refresh();setInterval(()=>{if(!document.hidden)refresh();},10000);})();
+(()=>{let busy=false;const byId=id=>document.getElementById(id);async function refresh(){if(busy)return;busy=true;try{const response=await fetch('/api/radar/status',{cache:'no-store'});if(!response.ok)throw Error();const s=await response.json();const kib=n=>(n/1024).toFixed(1)+' KiB';
+byId('uptime').textContent=Math.floor(s.uptime_s/3600)+' h '+Math.floor(s.uptime_s/60)%60+' min';
+byId('signal').textContent=(s.rssi==null?'—':s.rssi+' dBm')+' / '+s.wifi_retries;
+byId('memory').textContent=kib(s.heap)+' / '+kib(s.min_heap);
+byId('block').textContent=kib(s.largest_block);
+byId('timings').textContent=(s.draw_us/1000).toFixed(1)+' ms / '+s.network_ms+' ms';
+byId('polls').textContent=s.aircraft_ok+' / '+s.aircraft_errors;
+byId('result').textContent=s.aircraft_result+' · '+kib(s.aircraft_bytes);
+const label=byId('feed-status');label.textContent=s.state;label.className='status '+(s.state==='OFFLINE'?'offline':s.state==='DELAYED'?'delayed':'');byId('feed-age').textContent=s.feed_age_s===null?'No valid feed yet':s.feed_age_s+' seconds ago';byId('map-coverage').textContent=s.map_coverage||'Map status unavailable';byId('tracked').textContent=s.tracked===null?'—':s.tracked;byId('rate').textContent=s.rate===null?'—':s.rate.toFixed(1)+' messages/s';byId('temperature').textContent=s.temperature===null?'—':s.temperature.toFixed(1)+' °C';const endpoint=byId('endpoint');endpoint.replaceChildren();if(s.aircraft_url){const link=document.createElement('a');link.href=s.aircraft_url;link.textContent=s.aircraft_url;link.target='_blank';link.rel='noopener';endpoint.append(link);}else endpoint.textContent='Enter your station address and save to begin.';}catch(e){byId('feed-status').textContent='Radar status unavailable — check your Wi-Fi connection.';byId('feed-status').className='status offline';for(const id of ['feed-age','tracked','rate','temperature','map-coverage','uptime','signal','memory','block','timings','polls','result'])byId(id).textContent='—';}finally{busy=false;}}byId('refresh-status').addEventListener('click',refresh);refresh();setInterval(()=>{if(!document.hidden)refresh();},10000);})();
 </script></body></html>)HTML";
 }
 
 inline std::string render(const Values& v) {
   using services::settings::escapeHtml;
-  const std::string source = pageTemplate();
+  const std::string_view source = pageTemplate();
   std::string out;
   out.reserve(source.size() + 512);
   size_t pos = 0;

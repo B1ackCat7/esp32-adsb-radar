@@ -9,6 +9,8 @@
 #include <cstring>
 
 #include "config.h"
+#include "services/aircraft_stream.h"
+#include "services/diagnostics.h"
 #include "services/aircraft_buffer.h"
 #include "services/http_body_framing.h"
 #include "services/radar_location.h"
@@ -141,15 +143,22 @@ void formatAltitudeTag(const JsonObject& plane, char* out, size_t out_len) {
   }
 }
 
-bool httpGetJson(const String& url, const char* tag, JsonDocument& doc,
-                 const JsonDocument& filter) {
+template <class Parse>
+bool httpRead(const String& url, const char* tag, Parse parse, bool aircraft = false) {
   const uint32_t generation = s_configuration_generation;
+  auto noResponse = [&] {
+    if (aircraft) {
+      diagnostics.bytes = 0;
+      diagnostics.result = "No usable response";
+    }
+    return false;
+  };
   WiFiClient client;
 
   HTTPClient http;
   if (!http.begin(client, url)) {
     Serial.printf("%s: http.begin failed\n", tag);
-    return false;
+    return noResponse();
   }
 
   // Upstream HTTP/1.1 framing supports receivers/proxies that chunk JSON.
@@ -164,7 +173,7 @@ bool httpGetJson(const String& url, const char* tag, JsonDocument& doc,
   int code = 0;
   for (int attempt = 0; attempt < kConnectAttempts; ++attempt) {
     pollNetwork();
-    if (generation != s_configuration_generation) { http.end(); return false; }
+    if (generation != s_configuration_generation) { http.end(); return noResponse(); }
     code = http.GET();
     if (code > 0) {
       break;
@@ -173,7 +182,7 @@ bool httpGetJson(const String& url, const char* tag, JsonDocument& doc,
   if (code != HTTP_CODE_OK) {
     Serial.printf("%s: HTTP %d\n", tag, code);
     http.end();
-    return false;
+    return noResponse();
   }
 
   const String transferEncoding = http.header("Transfer-Encoding");
@@ -185,7 +194,7 @@ bool httpGetJson(const String& url, const char* tag, JsonDocument& doc,
        !contentEncoding.equalsIgnoreCase("identity")) ||
       http.getSize() > 200000) {
     http.end();
-    return false;
+    return noResponse();
   }
   // WiFiClient::setTimeout takes SECONDS on Arduino-ESP32 2.0.14.
   // Use a bounded custom reader instead of Stream's per-byte timeout.
@@ -224,7 +233,7 @@ bool httpGetJson(const String& url, const char* tag, JsonDocument& doc,
           }
         } else if (!client.connected())
           return -1;
-        if (uint32_t(millis() - lastByteAt) >= 1500) {
+        if (uint32_t(millis() - lastByteAt) >= 3000) {
           stop = "idle timeout";
           return -1;
         }
@@ -248,23 +257,35 @@ bool httpGetJson(const String& url, const char* tag, JsonDocument& doc,
                   ? services::http::BodyFraming::kChunked
                   : services::http::BodyFraming::kIdentity,
       http.getSize());
-  const DeserializationError err =
-      deserializeJson(doc, body, DeserializationOption::Filter(filter));
+  const bool parsed = parse(body);
   // A valid closing JSON brace does not prove the HTTP body arrived intact.
   // Drain/check framing within the same time/byte bounds before publishing.
-  if (!err) body.drain();
+  if (parsed) body.drain();
+  if (aircraft) diagnostics.bytes = reader.bytes;
   http.end();
   // Portal saves can happen cooperatively during this read. Never publish
   // a response from the previous receiver/center after a configuration change.
-  if (generation != s_configuration_generation) { doc.clear(); return false; }
-  if (err || body.framingError() || body.truncated() ||
+  if (generation != s_configuration_generation) return noResponse();
+  if (!parsed || body.framingError() || body.truncated() ||
       strcmp(reader.stop, "eof") != 0) {
+    if (aircraft) {
+      diagnostics.result = strcmp(reader.stop, "eof") != 0 ? reader.stop :
+                           body.framingError() ? "Invalid HTTP framing" :
+                           body.truncated() ? "Truncated response" : "Invalid aircraft data";
+    }
     Serial.printf("%s: JSON %s; %s framing=%d truncated=%d bytes=%u elapsed_ms=%lu rssi=%d\n", tag,
-                  err.c_str(), reader.stop, body.framingError(), body.truncated(), reader.bytes,
+                  parsed ? "ok" : "invalid", reader.stop, body.framingError(), body.truncated(), reader.bytes,
                   (unsigned long)(millis() - reader.started), WiFi.RSSI());
     return false;
   }
   return true;
+}
+
+bool httpGetJson(const String& url, const char* tag, JsonDocument& doc,
+                 const JsonDocument& filter) {
+  return httpRead(url, tag, [&](auto& body) {
+    return !deserializeJson(doc, body, DeserializationOption::Filter(filter));
+  });
 }
 
 void fillTagFields(Aircraft* ac, const JsonObject& plane) {
@@ -293,7 +314,7 @@ void configurationChanged() {
 
 size_t aircraftCount() { return s_aircraft_count; }
 
-const Aircraft* aircraftList() { return s_aircraft; }
+const Aircraft* aircraftList() { return s_buffer.data(); }
 
 bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
   if (s_center_lat != center_lat || s_center_lon != center_lon ||
@@ -310,24 +331,86 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
     return false;
   }
   JsonDocument filter;
-  filter["now"] = true;
-  JsonObject f = filter["aircraft"].add<JsonObject>();
+  JsonObject f = filter.to<JsonObject>();
   for (const char* key :
        {"lat", "lon", "true_heading", "mag_heading", "track", "dir", "gs",
-        "tas", "ias", "alt_baro", "alt_geom", "flight", "hex", "t", "category",
+        "tas", "ias", "alt_baro", "alt_geom", "flight", "hex", "t",
         "type", "seen", "seen_pos"})
     f[key] = true;
-  JsonDocument doc;
-  const String url =
-      services::station::dataUrl("/data/aircraft.json");
-  if (!httpGetJson(url, "local aircraft", doc, filter) ||
-      !doc["now"].is<double>() || !doc["aircraft"].is<JsonArray>()) {
+  double stamp = 0;
+  s_buffer.beginUpdate();
+
+  // During cooperative I/O, the renderer reads only s_buffer. No staged
+  // aircraft or exclusions become visible until the entire response passes.
+  size_t n = 0;
+  unsigned tracked = 0;
+  float distances[kMaxAircraft] = {};
+  auto visit = [&](JsonObject plane) {
+    const char* hex = plane["hex"] | "";
+    // Explicit source/ground transitions supersede the old airborne position.
+    if (!services::station::localType(plane["type"] | "") ||
+        (isOnGround(plane) && !config::kAdsbShowGroundAircraft))
+      s_buffer.exclude(hex);
+    if (!plane["hex"].is<const char*>() ||
+        strlen(plane["hex"].as<const char*>()) == 0 ||
+        strlen(plane["hex"].as<const char*>()) > 8 ||
+        !services::station::localType(plane["type"] | "") ||
+        !plane["seen"].is<float>() ||
+        !std::isfinite(plane["seen"].as<float>()) ||
+        plane["seen"].as<float>() < 0 || plane["seen"].as<float>() > 10)
+      return;
+    ++tracked;
+    if (!plane["lat"].is<float>() || !plane["lon"].is<float>() ||
+        !plane["seen_pos"].is<float>() ||
+        !std::isfinite(plane["seen_pos"].as<float>()) ||
+        plane["seen_pos"].as<float>() < 0 ||
+        plane["seen_pos"].as<float>() > 10 ||
+        (isOnGround(plane) && !config::kAdsbShowGroundAircraft))
+      return;
+    float lat = plane["lat"], lon = plane["lon"];
+    if (!std::isfinite(lat) || !std::isfinite(lon) || fabs(lat) > 90 ||
+        fabs(lon) > 180)
+      return;
+    const float distance =
+        services::station::distanceKm(center_lat, center_lon, lat, lon);
+    if (distance > fetch_radius_km) {
+      s_buffer.exclude(hex);
+      return;
+    }
+    size_t slot = n;
+    if (n >= kMaxAircraft) {
+      slot = 0;
+      for (size_t j = 1; j < n; ++j)
+        if (distances[j] > distances[slot]) slot = j;
+      if (distance >= distances[slot]) return;
+    } else
+      ++n;
+    distances[slot] = distance;
+    auto& ac = s_aircraft[slot];
+    copyJsonStringTrimmed(plane, "hex", ac.hex, sizeof(ac.hex));
+
+    ac.positionAge = plane["seen_pos"].as<float>();
+    ac.lat = lat;
+    ac.lon = lon;
+    ac.nose_deg = pickNoseHeading(plane);
+    ac.track_deg = pickTrackHeading(plane);
+    ac.gs_knots = pickGroundSpeed(plane);
+    fillTagFields(&ac, plane);
+  };
+  const String url = services::station::dataUrl("/data/aircraft.json");
+  const bool ok = httpRead(url, "local aircraft", [&](auto& body) {
+    return streamAircraft(body, filter, stamp, visit);
+  }, true);
+  if (!ok) {
+    ++diagnostics.aircraftErrors;
+
     s_status.feed.reachable = false;
     services::station::expire();
     return false;
   }
-  const double stamp = doc["now"].as<double>();
+  ++diagnostics.aircraftOk;
   const bool changed = !s_status.feed.valid || stamp != s_status.feed.timestamp;
+  diagnostics.result = changed ? "Updated" : "Timestamp unchanged";
   if (s_status.feed.valid && stamp < s_status.feed.timestamp) s_buffer.clear();
   if (!s_status.feed.accept(stamp, millis())) {
     services::station::expire();
@@ -338,61 +421,7 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
     return true;
   }
   const uint32_t observedAt = millis();
-  size_t n = 0;
-  unsigned tracked = 0;
-  float distances[kMaxAircraft] = {};
-  for (JsonObject plane : doc["aircraft"].as<JsonArray>()) {
-    const char* hex = plane["hex"] | "";
-    // Explicit source/ground transitions supersede the old airborne position.
-    if (!services::station::localType(plane["type"] | "") ||
-        (isOnGround(plane) && !config::kAdsbShowGroundAircraft))
-      s_buffer.remove(hex);
-    if (!plane["hex"].is<const char*>() ||
-        strlen(plane["hex"].as<const char*>()) == 0 ||
-        strlen(plane["hex"].as<const char*>()) > 8 ||
-        !services::station::localType(plane["type"] | "") ||
-        !plane["seen"].is<float>() ||
-        !std::isfinite(plane["seen"].as<float>()) ||
-        plane["seen"].as<float>() < 0 || plane["seen"].as<float>() > 10)
-      continue;
-    ++tracked;
-    if (!plane["lat"].is<float>() || !plane["lon"].is<float>() ||
-        !plane["seen_pos"].is<float>() ||
-        !std::isfinite(plane["seen_pos"].as<float>()) ||
-        plane["seen_pos"].as<float>() < 0 ||
-        plane["seen_pos"].as<float>() > 10 ||
-        (isOnGround(plane) && !config::kAdsbShowGroundAircraft))
-      continue;
-    float lat = plane["lat"], lon = plane["lon"];
-    if (!std::isfinite(lat) || !std::isfinite(lon) || fabs(lat) > 90 ||
-        fabs(lon) > 180)
-      continue;
-    const float distance =
-        services::station::distanceKm(center_lat, center_lon, lat, lon);
-    if (distance > fetch_radius_km) {
-      s_buffer.remove(hex);
-      continue;
-    }
-    size_t slot = n;
-    if (n >= kMaxAircraft) {
-      slot = 0;
-      for (size_t j = 1; j < n; ++j)
-        if (distances[j] > distances[slot]) slot = j;
-      if (distance >= distances[slot]) continue;
-    } else
-      ++n;
-    distances[slot] = distance;
-    auto& ac = s_aircraft[slot];
-    copyJsonStringTrimmed(plane, "hex", ac.hex, sizeof(ac.hex));
-    ac.observedAt = observedAt;
-    ac.positionAge = plane["seen_pos"].as<float>();
-    ac.lat = lat;
-    ac.lon = lon;
-    ac.nose_deg = pickNoseHeading(plane);
-    ac.track_deg = pickTrackHeading(plane);
-    ac.gs_knots = pickGroundSpeed(plane);
-    fillTagFields(&ac, plane);
-  }
+  for (size_t i = 0; i < n; ++i) s_aircraft[i].observedAt = observedAt;
   n = s_buffer.merge(s_aircraft, n, observedAt);
   s_aircraft_count = n;
   s_status.tracked = tracked;
@@ -420,11 +449,7 @@ void expire() {
     services::adsb::s_status.plotted = 0;
   } else {
     using namespace services::adsb;
-    size_t n = 0;
-    for (size_t i = 0; i < s_aircraft_count; ++i)
-      if (AircraftBuffer<Aircraft, kMaxAircraft>::alive(s_aircraft[i],
-                                                        millis()))
-        s_aircraft[n++] = s_aircraft[i];
+    const size_t n = s_buffer.expire(millis());
     if (n != s_aircraft_count)
       Serial.printf("expire: position age, removed %u targets\n",
                     (unsigned)(s_aircraft_count - n));

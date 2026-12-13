@@ -4,7 +4,13 @@ A local ADS-B radar and station monitor for an **ESP32-C3 Super Mini with a 240Ã
 
 Derived from **[MatixYo/ESP32-Plane-Radar v1.1.4](https://github.com/MatixYo/ESP32-Plane-Radar/tree/v1.1.4)**. Original radar graphics, Wi-Fi setup, wiring and runway support are credited to the upstream project. This fork adds local receiver integration, a Station page, configurable connection settings, four-page rotation, bounded aircraft retention and world-map generation. Upstream `main` through `139a3ac7d173d0f1a03ac66d121e2dc8aba35718` is integrated; see the [compatibility decisions](docs/UPSTREAM_SYNC.md). The upstream MIT license is preserved in [LICENSE](LICENSE).
 
-**[v1.0.1](https://github.com/B1ackCat7/esp32-adsb-radar/releases/tag/v1.0.1)** fixes aircraft and runway placement across the date line and reduces repeated airport calculations. Use the hardware and wiring below. See [validation and known limitations](docs/VALIDATION.md) for the checks performed and remaining hardware coverage.
+**[v1.1.0-beta.1](https://github.com/B1ackCat7/esp32-adsb-radar/releases/tag/v1.1.0-beta.1)** is a **prerelease** for testing with busy local receivers. [v1.0.1](https://github.com/B1ackCat7/esp32-adsb-radar/releases/tag/v1.0.1) remains the stable release. Use the hardware and wiring below. See [validation and known limitations](docs/VALIDATION.md) for the checks performed and remaining hardware coverage.
+
+## What changed in the beta
+
+- The radar processes one aircraft at a time, keeping up to 64 nearby targets. An incomplete update cannot replace the displayed list.
+- After a Wi-Fi drop, the radar retries in the background while page controls and position expiry continue. Initial setup still uses the existing connection screen.
+- Open **Device diagnostics** under **Connection status** in the settings page to check signal strength, memory, request timing and aircraft poll failures. No new account or receiver configuration is needed.
 
 ## Page previews
 
@@ -29,8 +35,8 @@ Download the app image, merged image and checksums from [Releases](https://githu
 
 | Installation | Image | Flash offset |
 | --- | --- | --- |
-| Fresh supported board | `esp32-adsb-radar-v1.0.1-merged.bin` | `0x0` |
-| Compatible existing partition layout | `esp32-adsb-radar-v1.0.1-app.bin` | `0x10000` |
+| Fresh supported board | `esp32-adsb-radar-v1.1.0-beta.1-merged.bin` | `0x0` |
+| Compatible existing partition layout | `esp32-adsb-radar-v1.1.0-beta.1-app.bin` | `0x10000` |
 
 Verify the SHA-256 checksum and board type. Back up your complete flash before updating an existing device. An app-only update preserves settings when the existing partition layout matches [plane_radar.csv](partitions/plane_radar.csv). A merged write can overwrite settings; use it for fresh installation or deliberate recovery. Do not distribute a device flash dump: it can contain Wi-Fi credentials and saved settings.
 
@@ -39,9 +45,9 @@ With Python and esptool installed, replace `<PORT>` with your board's port:
 ```sh
 python -m esptool --chip esp32c3 --port <PORT> read-flash 0 0x400000 private-backup.bin
 # Fresh install:
-python -m esptool --chip esp32c3 --port <PORT> write-flash 0x0 esp32-adsb-radar-v1.0.1-merged.bin
+python -m esptool --chip esp32c3 --port <PORT> write-flash 0x0 esp32-adsb-radar-v1.1.0-beta.1-merged.bin
 # Compatible update instead:
-python -m esptool --chip esp32c3 --port <PORT> write-flash 0x10000 esp32-adsb-radar-v1.0.1-app.bin
+python -m esptool --chip esp32c3 --port <PORT> write-flash 0x10000 esp32-adsb-radar-v1.1.0-beta.1-app.bin
 ```
 
 Firmware updates use USB. The current single-app partition layout does not support browser/OTA updates.
@@ -92,8 +98,8 @@ Display channel order/inversion are panel-profile settings in `include/config.h`
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install platformio==6.2.0
-python3 scripts/run_checks.py
 .venv/bin/pio run -e supermini
+python3 scripts/run_checks.py
 .venv/bin/pio run -e supermini -t merge
 ```
 
